@@ -1,0 +1,50 @@
+# The GitHub address follows the Cloudflare address when the dead man's switch fired.
+#
+# The backup switch (at Cloudflare, for a dead dev box) can open the vault part only on the Cloudflare
+# address. This job makes the GitHub address follow: once an hour, if the Cloudflare address serves a page
+# that carries the release code and this address does not, it copies that page here. It holds no secret.
+# The Mac's publisher puts this file into every publish, and keeps the job enabled.
+name: release-mirror
+on:
+  schedule:
+    - cron: "37 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Follow the Cloudflare address when it is released
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys, time, urllib.request
+          UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
+          url = "https://nash-arhiv.pages.dev/?t=%d" % time.time()
+          cf = urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120).read().decode("utf-8")
+          here = pathlib.Path("index.html").read_text(encoding="utf-8")
+          def tag(html, tag_id, kind):
+              m = re.search(r'<script id="%s" type="%s">([^<]*)</script>' % (tag_id, kind), html)
+              return m.group(1).strip() if m else None
+          if not tag(cf, "release", "text/plain"):
+              print("The Cloudflare address is not released: nothing to do."); sys.exit(0)
+          if tag(here, "release", "text/plain"):
+              print("This address is released already."); sys.exit(0)
+          if tag(cf, "slots", "application/json") != tag(here, "slots", "application/json"):
+              print("The Cloudflare page opens with another passphrase: not copied."); sys.exit(1)
+          pathlib.Path("index.html").write_text(cf, encoding="utf-8")
+          print("Copied the released page from the Cloudflare address.")
+          PY
+      - name: Commit and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet; then exit 0; fi
+          git config user.name archive
+          git config user.email archive@invalid
+          git add index.html
+          git commit -q -m update
+          git push -q
+          gh api -X POST "repos/${{ github.repository }}/pages/builds" >/dev/null || true
